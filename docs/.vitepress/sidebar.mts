@@ -53,6 +53,19 @@ function extractTitle(filePath: string, fallbackName: string): string {
   return formatName(fallbackName)
 }
 
+function isHiddenInSidebar(filePath: string): boolean {
+  try {
+    const content = fs.readFileSync(filePath, 'utf-8')
+    const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+    if (fmMatch && /^hideInSidebar:\s*true\s*$/m.test(fmMatch[1])) {
+      return true
+    }
+  } catch {
+    // Ignore read errors
+  }
+  return false
+}
+
 function scanDirectory(dirPath: string, urlPrefix: string): DefaultTheme.SidebarItem[] {
   if (!fs.existsSync(dirPath)) return []
 
@@ -68,9 +81,15 @@ function scanDirectory(dirPath: string, urlPrefix: string): DefaultTheme.Sidebar
     })
   }
 
-  // 当前目录下的普通 markdown 笔记
+  // 当前目录下的普通 markdown 笔记（支持 hideInSidebar: true 隐藏附属页，如问答归档）
   const mdFiles = entries
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'index.md')
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        entry.name.endsWith('.md') &&
+        entry.name !== 'index.md' &&
+        !isHiddenInSidebar(path.join(dirPath, entry.name))
+    )
     .sort((a, b) => a.name.localeCompare(b.name))
 
   for (const file of mdFiles) {

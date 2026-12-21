@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useData } from 'vitepress'
+import { useData, withBase } from 'vitepress'
 
 const { frontmatter } = useData()
 
@@ -41,6 +41,15 @@ const paperUrl = computed(() => {
   return typeof raw === 'string' ? raw.trim() : ''
 })
 
+const qaHref = computed(() => {
+  const raw = frontmatter.value.qa
+  if (typeof raw !== 'string' || !raw.trim()) return ''
+  const trimmed = raw.trim()
+  return trimmed.startsWith('http://') || trimmed.startsWith('https://')
+    ? trimmed
+    : withBase(trimmed)
+})
+
 const shouldShow = computed(() => {
   if (frontmatter.value.layout === 'home') return false
   return Boolean(
@@ -48,7 +57,8 @@ const shouldShow = computed(() => {
     formattedDate.value ||
     tags.value.length > 0 ||
     sourceUrl.value ||
-    paperUrl.value
+    paperUrl.value ||
+    qaHref.value
   )
 })
 </script>
@@ -79,6 +89,13 @@ const shouldShow = computed(() => {
         class="note-meta-link"
       >
         原始论文 ↗
+      </a>
+      <a
+        v-if="qaHref"
+        :href="qaHref"
+        class="note-meta-link"
+      >
+        疑难问答展开 →
       </a>
     </div>
 

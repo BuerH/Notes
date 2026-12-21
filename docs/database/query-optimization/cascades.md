@@ -5,6 +5,7 @@ status: reading
 tags: [database, query-optimization, paper, cascades]
 source: https://frankma.me/posts/papers/the-cascades-framework-for-query-optimization/
 paper: https://www.cse.iitb.ac.in/infolab/Data/Courses/CS632/Papers/Cascades-graefe.pdf
+qa: /database/query-optimization/cascades-qa
 summary: 梳理 Goetz Graefe 1995 年经典论文 Cascades 查询优化框架的核心思想：Memo、Group/Multi-expression、Rule、Enforcer 与基于 Task 栈的 Top-Down 搜索。
 ---
 
@@ -32,20 +33,20 @@ summary: 梳理 Goetz Graefe 1995 年经典论文 Cascades 查询优化框架的
 
 Cascades 的精髓之一在于用非常紧凑的结构表达指数级的等价执行计划空间。
 
-### 1. Operator & Expression
+### 1. Operator & Expression {#operator-expression}
 - **Operator（算子）**：关系代数或物理执行中的单个操作节点，分为：
   - **Logical Operator**：描述“做什么”（如 `LogicalJoin`、`LogicalGet`、`LogicalProject`）。
   - **Physical Operator**：描述“怎么做”（如 `HashJoin`、`MergeJoin`、`IndexScan`）。
-- **Expression（表达式）**：由一个 Operator 及其子 Expression 构成的树。
+- <QaTip to="/database/query-optimization/cascades-qa#q1-expression" title="什么是 Plan 的基础构建模块？" tip="传统 Expression 描述「如何计算一个值」（如 price * quantity + 10）；Cascades 中的 Expression 则是高层次的逻辑算子及其输入（如 Join(Scan(A), Scan(B))），用来表达查询计划结构以便做等价变换与代价搜索。">Expression（表达式）</QaTip>：由一个 Operator 及其子 Expression 构成的树。
 
-### 2. Group 与 Multi-Expression（核心抽象）
+### 2. Group 与 Multi-Expression（核心抽象） {#group-multi-expression}
 如果直接保存每一棵等价计划树，内存与搜索空间会迅速爆炸。Cascades 引入了两层去重结构：
 
 - **Group（等价类）**：一组**逻辑等价**的表达式集合——它们虽然写法或物理实现不同，但对外输出完全相同的数据集（逻辑属性如 Schema、估算基数等共享）。
-- **Multi-Expression（组表达式 / Group Expression）**：算子的输入不再指向某棵具体的子树，而是指向**子 Group 的 ID**。这样一来，子 Group 里的任何新等价变体都能自动被父 Group 复用，避免重复变换与重复代价估算。
+- <QaTip to="/database/query-optimization/cascades-qa#q2-multi-expression" title="Multi-Expression 如何减少复杂度？" tip="用子 Group 作为占位符（如 Join(Group1, Group2)）隐式表示多个具体组合，避免显式枚举；其代价直接复用下层 Group 的最优成本，从而减少 Transformation 次数、存储开销与重复代价估算。">Multi-Expression（组表达式 / Group Expression）</QaTip>：算子的输入不再指向某棵具体的子树，而是指向**子 Group 的 ID**。这样一来，子 Group 里的任何新等价变体都能自动被父 Group 复用，避免重复变换与重复代价估算。
 
-### 3. Memo（全局搜索空间容器）
-**Memo** 就是保存所有 `Group` 以及每个 `Group` 下所有 `Multi-Expression` 的全局数据结构（本质上是一个压缩的 AND/OR DAG）：
+### 3. Memo（全局搜索空间容器） {#memo-table}
+<QaTip to="/database/query-optimization/cascades-qa#q4-memo-table" title="Memo Table 如何去重与共享？" tip="Memo Table 是搜索过程的中央记忆库，统一保存 Group、GroupExpression 及代价信息：对完全相同的表达式直接去重，对逻辑等价的表达式归入同一 Group，并让不同执行计划共享同一子 Group（类似动态规划子问题复用）。">Memo（Memo Table）</QaTip> 就是保存所有 `Group` 以及每个 `Group` 下所有 `Multi-Expression` 的全局数据结构（本质上是一个压缩的 AND/OR DAG）：
 
 ```text
 Memo
@@ -67,8 +68,8 @@ Memo
 
 ## 三、核心机制：Rule、Properties 与 Enforcer
 
-### 1. Rule（规则对象）
-Cascades 把所有优化知识抽象成模块化的 **Rule**，使优化器极易扩展：
+### 1. Rule（规则对象） {#rule-mechanism}
+Cascades 把所有优化知识抽象成模块化的 <QaTip to="/database/query-optimization/cascades-qa#q3-rule" title="Rule 的 Pattern 与 Substitute 怎么工作？" tip="Rule 通过 Pattern 匹配树形结构（L1/L2/L3 为任意逻辑子表达式占位符），匹配后替换为 Substitute；Transformation Rule 负责扩展等价逻辑空间，Implementation Rule 负责映射为 HashJoin/MergeJoin 等物理实现。">Rule（规则）</QaTip>，使优化器极易扩展：
 - **Transformation Rule（变换规则）**：Logical → Logical（如 Join 交换律 $A \bowtie B \to B \bowtie A$、结合律、谓词下推）。
 - **Implementation Rule（实现规则）**：Logical → Physical（如 `LogicalJoin` → `HashJoin` / `MergeJoin`）。
 - **Pattern & Substitute**：每条 Rule 通过 `Pattern` 匹配当前表达式结构，匹配成功后生成新的 `Substitute` 表达式并插回 Memo（若已存在则自动去重）。
@@ -105,6 +106,12 @@ OptimizeGroup (为一个 Group 在给定 Required Properties 下找最优物理�
 每个优化请求都会携带一个当前已知的最优代价上界 `Cost Upper Bound`：
 - 当计算某个物理表达式的**自身代价 + 已优化部分输入的代价**已经超过 `Upper Bound` 时，**直接放弃该分支**，不再继续优化剩余输入。
 - 一旦找到更优的完整物理计划，就更新当前 `(Group, Required Properties)` 对应的 **Winner（最优胜者）**，供后续请求直接复用（Memoization）。
+
+### Search Termination（搜索终止策略） {#search-termination}
+多表 Join 时搜索空间极其庞大，不能为了追求理论最优而耗尽优化时间，因此需要通过 <QaTip to="/database/query-optimization/cascades-qa#q5-search-termination" title="优化器何时停止搜索？" tip="常见三种终止条件：Wall-clock time（超时即停，兜底延迟）、Cost Threshold（找到足够便宜的计划就提前返回）、Transformation Exhaustion（所有规则任务穷尽后自然结束）。前两者以一定最优性换取优化速度。">Search Termination</QaTip> 在计划质量与优化耗时之间权衡：
+- **Wall-clock time**：达到预设时间上限即停止，返回当前最优计划。
+- **Cost Threshold**：只要找到代价低于阈值的可行计划就提前终止。
+- **Transformation Exhaustion**：当前规则集合与搜索约束下的所有候选变换均已探索完毕。
 
 ---
 
@@ -151,3 +158,4 @@ Volcano 将「逻辑空间穷举」和「物理计划优化」割裂成两个独
 
 - 精读博客：[Paper Reading: The Cascades Framework for Query Optimization - frankma.me](https://frankma.me/posts/papers/the-cascades-framework-for-query-optimization/)
 - 原始论文：Goetz Graefe, *The Cascades Framework for Query Optimization*, IEEE Data Engineering Bulletin, 1995.
+- 配套疑难问答：[Cascades 疑难问答与细节展开](./cascades-qa)（[原始 ChatGPT 对话](https://chatgpt.com/share/6b28aac1-7190-83eb-b4fe-004d08da05c0)）

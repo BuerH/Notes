@@ -3,6 +3,7 @@ import type { Theme } from 'vitepress'
 import DefaultTheme from 'vitepress/theme'
 import NoteMeta from './components/NoteMeta.vue'
 import NotesDashboard from './components/NotesDashboard.vue'
+import QaTip from './components/QaTip.vue'
 import './custom.css'
 
 export default {
@@ -14,5 +15,6 @@ export default {
   },
   enhanceApp({ app }) {
     app.component('NotesDashboard', NotesDashboard)
+    app.component('QaTip', QaTip)
   }
 } satisfies Theme
