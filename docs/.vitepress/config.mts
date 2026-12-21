@@ -33,6 +33,7 @@ export default defineConfig({
       { text: '学习看板', link: '/roadmap' },
       { text: '数据库', link: '/database/' },
       { text: '论文清单', link: '/papers/' },
+      { text: '资源库', link: '/resources' },
       {
         text: '使用指南',
         items: [

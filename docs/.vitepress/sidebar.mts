@@ -127,6 +127,7 @@ export function buildAutoSidebar(): DefaultTheme.SidebarItem[] {
       text: '学习导航',
       items: [
         { text: '学习地图 & 复习看板', link: '/roadmap' },
+        { text: '优质博客与学习资源', link: '/resources' },
         { text: '防吃灰笔记工作流', link: '/guide/workflow' },
         { text: '笔记模板库', link: '/guide/templates' }
       ]

@@ -14,6 +14,10 @@ excludeFromDashboard: true
 - `transactions/`：并发控制（2PL / OCC / MVCC）、日志恢复（ARIES / WAL）
 - `execution/`：火山模型、向量化执行、JIT 编译执行
 
+## 推荐博客与外部资源
+
+- **[frankma's blog](https://frankma.me/)**：高质量数据库论文精读（Volcano / Cascades / Calcite、Morsel / X100 / JIT 执行引擎）与 Rust Arrow SQL 查询引擎实战系列（[查看完整跟读清单 →](/resources)）
+
 ## 已记录的数据库笔记
 
 <NotesDashboard filterCategory="database" />
