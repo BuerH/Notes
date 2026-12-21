@@ -2,6 +2,7 @@
   "name": "study-notes",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Personal study repository and knowledge base powered by VitePress & GitHub Pages",
   "scripts": {
     "docs:dev": "vitepress dev docs",
