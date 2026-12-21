@@ -16,11 +16,17 @@ source: https://chatgpt.com/share/6b28aac1-7190-83eb-b4fe-004d08da05c0
 
 ## 目录速览
 
+**Part 1：Cascades 核心概念追问**（[原始对话 1](https://chatgpt.com/share/6b28aac1-7190-83eb-b4fe-004d08da05c0)）
 - [Q1：什么是 Plan 的基础构建模块？（传统 Expression vs Cascades Expression）](#q1-expression)
 - [Q2：Multi-Expression 如何避免显式枚举并复用子 Group Cost？](#q2-multi-expression)
 - [Q3：Rule 的 Pattern / Substitute 与两类规则如何配合？](#q3-rule)
 - [Q4：Memo Table 如何组织、去重并共享子问题？](#q4-memo-table)
 - [Q5：Search Termination（何时停止搜索）的三种策略](#q5-search-termination)
+
+**Part 2：Columbia 实现机制详解**（[原始对话 2](https://chatgpt.com/share/6b28d00a-b1bc-83eb-9133-bf06e8151f58)）
+- [Q6：Columbia 的 SSP、Group 双链表分离与 Lower Bound 剪枝](#q6-columbia-group-ssp)
+- [Q7：Columbia 的 Winner 数组、EXPR/M_EXPR、Rule 加速、Binding 与 Enforcer](#q7-columbia-winner-rules)
+- [Q8：Columbia 五种 Task 栈调度全流程与 Top-Down / Bottom-Up 辨析](#q8-columbia-tasks)
 
 ---
 
@@ -431,3 +437,212 @@ GroupExpression 的输入只需引用其他 Group 的 ID（如 `Join(G1, G2)`）
 | Search Termination | 什么时候停止搜索，在质量与耗时间权衡？ |
 
 [↑ 返回主笔记：Search Termination](./cascades#search-termination)
+
+---
+
+## Q6：Columbia 的 SSP、Group 双链表分离与 Lower Bound 剪枝 {#q6-columbia-group-ssp}
+
+::: info 我的原始提问（Columbia Search Engine：SSP & Groups）
+> 来源对话：[ChatGPT - Columbia 优化机制](https://chatgpt.com/share/6b28d00a-b1bc-83eb-9133-bf06e8151f58)
+>
+> **1. Class SSP**：Columbia 保持和 Cascades 一样，通过 task 组织优化流程；组织 search space 的结构是 **SSP**（类似 Cascades 的 Memo，参考配图 [columbia-figure12.png](https://frankma.me/images/the-cascades-framework-for-query-optimization/columbia-figure12.png)）：
+> - SSP 包含 group ID [组成的数组](https://github.com/yongwen/columbia/blob/master/header/ssp.h#L143)
+> - 一个 group 包含一组 multi-expressions；一个 multi-expression 由 operator + 其它 groups 组成
+> - 初始化时通过 [`CopyIn`](https://github.com/yongwen/columbia/blob/master/header/ssp.h#L83) 将输入 expression 拆分成一系列基础 groups
+>
+> **2. Groups**：Columbia 的两个改进点：
+> - 引入 **lower bound cost**，基于 group 的 logical property（cardinality、group schema）在 group 构造时算出，做更积极的 group pruning
+> - 将 **logical multi-exprs** 和 **physical multi-exprs** 分开存储到两个链表，避免频繁 rule binding 检查 logical pattern 时读取大量 physical exprs 引起内存 page fault
+:::
+
+这部分是 **Columbia Optimizer 的核心实现机制**。先建立整体视角：
+- **SSP、Group、Expression、Winner**：搜索空间的数据组织结构；
+- **Rule、Binding**：定义和匹配搜索空间中的转换；
+- **Task（Stack 调度）**：控制搜索过程实际如何执行、探索与剪枝。
+
+### 1. SSP：搜索空间到底长什么样？
+
+**SSP（Search Space）** 可以理解成 Columbia 中的 Memo——不保存一棵棵完整的执行计划树，而是保存很多 Group，每个 Group 内放逻辑等价的表达式。
+
+例如 SQL：
+
+```sql
+SELECT *
+FROM A JOIN B ON A.id = B.id
+       JOIN C ON B.id = C.id;
+```
+
+初始计划 `JOIN(JOIN(A, B), C)` 通过 `CopyIn` 拆分成 Group：
+
+```text
+G1: JOIN(G2, C)
+G2: JOIN(A, B)
+```
+
+当结合律发现 `(A JOIN B) JOIN C` 等价于 `A JOIN (B JOIN C)` 时，只需往对应 Group 新增引用，无需复制整棵树：
+
+```text
+G1:
+    JOIN(G2, C)
+    JOIN(A, G3)
+
+G2:
+    JOIN(A, B)
+
+G3:
+    JOIN(B, C)
+```
+
+区分两个概念：
+- **Group**：一组逻辑等价的表达式集合（同时也是独立的优化单元）。
+- **M-Expression**：一个 Operator 加上若干输入 Group ID 的引用（如 `JOIN(G2, G3)`）。
+
+### 2. Group 改进一：Logical 与 Physical 双链表分离
+
+一个 Group 中既包含 Logical M-Expr，也包含 Physical M-Expr（通常物理表达式是逻辑表达式的 2~3 倍）。例如一个 Group 有 10 个 Logical、30 个 Physical，如果混在一起存储，每次匹配 Logical Rule 都要把大量无关的 Physical 表达式读入内存：
+
+```text
+Group
+ ├── Logical Expression List   <-- Logical Rule 匹配时只扫描这里
+ └── Physical Expression List
+```
+
+这种数据结构拆分不仅减少遍历次数，更关键的是减少虚拟内存中的无效读取、降低 **memory page fault** 并显著改善 CPU 缓存局部性。
+
+### 3. Group 改进二：Lower Bound Cost 剪枝
+
+对比 Upper Bound 与 Lower Bound：
+- **Upper Bound（上界剪枝）**：从**已找到的最优结果**出发。假设已有可行计划成本 $BestCost = 100$，新候选计划代价超过 100 就放弃。
+- **Lower Bound（下界剪枝）**：从**候选 Group 可能达到的最低成本**出发。Columbia 在 Group 构造时就基于 Logical Properties（如 Cardinality、Schema）提前估算合法的成本下界：
+
+$$LowerBound(G) = 120 > BestCost = 100$$
+
+一旦发现下界已经高于当前最优解，就可以在更靠前的阶段直接剪掉整个 Group，无需继续展开。
+
+> 注意：Lower Bound 必须是**有效下界**（不能高于真实最优成本，也不能随意拿基数估计直接当成真实成本下界），否则会误剪掉真正的最优计划。
+
+[↑ 返回主笔记：Columbia 核心数据结构与工程改进](./cascades#columbia-ssp-group)
+
+---
+
+## Q7：Columbia 的 Winner 数组、EXPR/M_EXPR、Rule 加速、Binding 与 Enforcer {#q7-columbia-winner-rules}
+
+::: info 我的原始提问（Winner / Expressions / Rules / Rule Binding / Enforcer Rule）
+> - **Winner**：每个 group 会根据不同 search context（required physical properties + upper bound）反复优化，Columbia 简化后的 winner 结构为「最优 m-expr + cost + required physical property」（[ssp.h#L516](https://github.com/yongwen/columbia/blob/master/header/ssp.h#L516)）
+> - **Expressions**：`EXPR` 与 `M_EXPR`（[ssp.h#L151](https://github.com/yongwen/columbia/blob/master/header/ssp.h#L151)）
+> - **Rules**：[`rules.h#L322`](https://github.com/yongwen/columbia/blob/master/header/rules.h#L322)，包含 `top_match(OP *op_arg)` 和 `promise(OP *op_arg, int ContextID)`（`PHYS_PROMISE > LOG_PROMISE`）
+> - **Rule Binding**：pattern `(L(1) join L(2)) join L(3)` → binding `(G7 join G4) join G10`
+> - **Enforcer Rule**：如 `sort_rule`，`Pattern: L(1)` → `Substitute: QSORT L(1)`
+:::
+
+### 1. Winner：为什么一个 Group 会有多个 Winner？
+
+假设 Group `G1` 有两种物理实现：`HashJoin`（成本 20，无序）与 `MergeJoin`（成本 30，按 id 有序）。`HashJoin` 不一定是唯一的 Winner——因为不同上层算子对**物理属性（Required Physical Properties）**的要求不同：
+
+| Context | 要求（Search Context） | Winner | Cost |
+| :--- | :--- | :--- | :--- |
+| C1 | 不要求排序 | `HashJoin` | 20 |
+| C2 | 要求按 `id` 排序 | `MergeJoin` | 30 |
+| C3 | 要求按 `id` 排序，成本上限 40 | `MergeJoin` | 30 |
+
+因此 Columbia 在 Group 内维护一个 `winners` 数组，记录每个 Search Context 对应的 `(最优 m-expr, cost, required physical property)`。它本质上是 Memo 里的缓存结果：后续其他 Group 以相同物理属性需求访问 `G1` 时可直接复用 Winner。
+
+### 2. EXPR 与 M_EXPR 的区别
+
+| 对象 | 主要作用 |
+| :--- | :--- |
+| `M_EXPR` | 搜索空间（SSP）中相对稳定的表达式节点（如 `JOIN(G2, G3)`） |
+| `EXPR` | 优化过程使用的表达式对象，关联 `M_EXPR` 并承载 Context、Rule Binding、Task 等临时状态 |
+
+> 注意：**不要**简单把 `EXPR` 和 `M_EXPR` 误解为 Logical Expression 与 Physical Expression 的区别，两者是「优化工作对象 vs 搜索空间存储节点」的分工。
+
+### 3. Rules 加速：`top_match()` 与 `promise()`
+
+- **`bool top_match(OP *op_arg)`**：快速预检查——先比对 Rule 的顶层算子和当前表达式顶层算子（例如 Join 规则遇到 `FILTER(A)` 立刻跳过），避免昂贵的完整树形匹配。
+- **`int promise(OP *op_arg, int ContextID)`**：对规则打分决定调度优先级。典型设置是 `PHYS_PROMISE > LOG_PROMISE`（如 `20 > 10`），优先触发物理实现规则，尽早拿到可行物理计划和 Cost Bound 以便后续剪枝。（注意：Promise 只决定搜索顺序，不代表低优先级规则不会执行。）
+
+### 4. Rule Binding：把抽象规则绑定到实际 Group
+
+对于 Join 结合律：
+- **Pattern**：`JOIN(JOIN(L1, L2), L3)`
+- **搜索空间中的实际结构**：`JOIN(JOIN(G7, G4), G10)`
+- **Binding**：`L1 → G7`、`L2 → G4`、`L3 → G10`
+- **Substitute**：生成 `JOIN(G7, JOIN(G4, G10))`
+
+完整链路为：
+
+```text
+Rule → Pattern Matching → Binding → Substitute → CopyIn → 新的 M_EXPR / Group
+```
+
+Binding 本身不创建 Group，而是确定变量与已有 Group ID 的映射，真正落库由 `CopyIn` 完成（同时去重）。
+
+### 5. Enforcer Rule vs Implementation Rule
+
+- **Implementation Rule**：把逻辑算子翻译为物理实现（如 `Logical Join → HashJoin`）。
+- **Enforcer Rule**：不改变逻辑结构，而是在物理计划外层补齐所需的物理属性（如 `Pattern: L1` → `Substitute: QSORT(L1)`，把无序的 `HashJoin(A, B)` 包装为 `Sort(HashJoin(A, B))` 以满足排序要求）。
+
+[↑ 返回主笔记：Winner、Rule 与 Binding](./cascades#columbia-winner-rules)
+
+---
+
+## Q8：Columbia 五种 Task 栈调度全流程与 Top-Down / Bottom-Up 辨析 {#q8-columbia-tasks}
+
+::: info 我的原始提问（Task 类型与栈调度）
+> Task 是组织优化流程的基础单元，以 stack 方式调度（参考配图 [columbia-figure17.png](https://frankma.me/images/the-cascades-framework-for-query-optimization/columbia-figure17.png)、[columbia-figure18.png](https://frankma.me/images/the-cascades-framework-for-query-optimization/columbia-figure18.png)）：
+> - `O_GROUP`：group optimization，在给定 context 下找 cheapest plan 存入 winner（logical 建 `O_EXPR`，physical 建 `O_INPUTS`）
+> - `E_GROUP`：group exploration，扩展一个 group（创建 `O_EXPR`）
+> - `O_EXPR`：expression optimization，优化一个 logical expr（创建 `APPLY_RULE`）
+> - `APPLY_RULE`：把 rule 应用到 logical expr，按规则类型建 `O_EXPR` 或 `O_INPUTS`
+> - `O_INPUTS`：优化 physical m-expr 的输入、计算总 cost 并执行剪枝
+:::
+
+### 1. 五种 Task 职责对照
+
+| Task | 核心职责 | 典型派生子 Task |
+| :--- | :--- | :--- |
+| `O_GROUP` | 在给定 Context 下寻找 Group 的最优物理计划并更新 Winner | Logical → `O_EXPR`；Physical → `O_INPUTS` |
+| `E_GROUP` | 探索 Group、扩展等价逻辑空间（不负责选最优物理计划） | `O_EXPR` |
+| `O_EXPR` | 针对单个 Logical Expression 筛选并调度适用规则 | `APPLY_RULE` |
+| `APPLY_RULE` | 执行 `top_match` → Binding → Substitute → `CopyIn` | Transformation Rule → `O_EXPR`；Implementation Rule → `O_INPUTS` |
+| `O_INPUTS` | 递归优化物理算子的输入 Group、累加代价、剪枝并更新 Winner | 子 Group 的 `O_GROUP` |
+
+### 2. 端到端走查：`SELECT * FROM A JOIN B ON A.id = B.id`
+
+初始 SSP：`G1: JOIN(G2, G3)`、`G2: Scan(A)`、`G3: Scan(B)`，从 `O_GROUP(G1, Context1)` 启动：
+
+1. **`O_GROUP(G1)`**：遍历 `G1` 发现 Logical `JOIN(G2, G3)`，压入 `O_EXPR`。
+2. **`O_EXPR(JOIN(G2, G3))`**：筛选适用规则，压入 `APPLY_RULE(HashJoinRule)` 等任务。
+3. **`APPLY_RULE(HashJoinRule)`**：生成物理表达式 `HashJoin(G2, G3)` 并加入 SSP，压入 `O_INPUTS(HashJoin)`。
+4. **`O_INPUTS(HashJoin)`**：为了算总成本，压入子任务 `O_GROUP(G2)` 与 `O_GROUP(G3)`。
+5. **`O_GROUP(G2)`、`O_GROUP(G3)`**：各自算出 `Scan(A)`（假设成本 10）与 `Scan(B)`（假设成本 20）的 Winner。
+6. **回到 `O_INPUTS(HashJoin)`**：结合 HashJoin 自身代价（假设 30）算总成本：
+
+$$Cost(HashJoin) = 10 + 20 + 30 = 60$$
+
+7. **剪枝与更新 Winner**：若当前已有 Winner 成本为 50（`60 > 50`）则丢弃；若更优且满足物理属性，则更新 `Winner(G1, Context1) = HashJoin(Winner(G2), Winner(G3))`。若某个子 Group 的 Lower Bound 已超过上界，也可直接提前终止该候选分支。
+
+### 3. 为什么 Top-Down 优化里代价计算看起来像 Bottom-Up？
+
+两者描述的是不同维度，并不矛盾：
+- **Top-Down（搜索与需求下传方向）**：从根 Group 出发，自顶向下决定需要优化哪些子 Group 以及传递什么 `Required Physical Properties` 和 `Cost Bound`。
+- **Bottom-Up（代价汇总方向）**：一个物理算子的总代价依赖输入子 Group 的 Winner 代价，因此代价计算天然需要等子节点返回后自底向上累加。
+
+### 4. 为什么用 Stack（LIFO）调度替代函数递归？
+
+1. 把复杂的优化流程拆成独立、可组合的 Task，降低实现复杂度；
+2. 灵活控制探索与优化的执行顺序，结合 `Promise` 让物理实现优先落地；
+3. 探索与优化交织进行，尽早拿到可行物理计划的 Cost Bound 触发剪枝。
+
+::: details 随堂小测：HashJoin(G2, G3) 生成后，为什么要创建 O_INPUTS Task？
+**选项**：
+- A. 为了继续应用 Join Associativity，扩展逻辑搜索空间
+- B. 为了优化 G2、G3 的输入，获取它们的 Winner，再计算 HashJoin 的成本
+- C. 为了将 HashJoin 转换成 Logical Join
+- D. 为了直接将 HashJoin 设置成 G1 的 Winner，不再需要计算成本
+
+**答案：B**。`HashJoin` 已经是物理算子，必须先在对应 Context 下优化输入 Group `G2`、`G3` 得到它们的 Winner，再累加计算总成本并判断是否更新 `G1` 的 Winner。
+:::
+
+[↑ 返回主笔记：五种核心 Task 与调度链路](./cascades#columbia-tasks)
+

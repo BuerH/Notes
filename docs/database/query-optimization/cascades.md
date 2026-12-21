@@ -2,11 +2,11 @@
 title: Paper Reading - The Cascades Framework for Query Optimization
 date: 2026-12-21
 status: reading
-tags: [database, query-optimization, paper, cascades]
+tags: [database, query-optimization, paper, cascades, columbia]
 source: https://frankma.me/posts/papers/the-cascades-framework-for-query-optimization/
 paper: https://www.cse.iitb.ac.in/infolab/Data/Courses/CS632/Papers/Cascades-graefe.pdf
 qa: /database/query-optimization/cascades-qa
-summary: 梳理 Goetz Graefe 1995 年经典论文 Cascades 查询优化框架的核心思想：Memo、Group/Multi-expression、Rule、Enforcer 与基于 Task 栈的 Top-Down 搜索。
+summary: 梳理 Goetz Graefe 1995 年经典论文 Cascades 查询优化框架的核心思想（Memo、Group/Multi-expression、Rule、Enforcer、Task 栈），并剖析经典实现 Columbia 的工程优化与调度机制。
 ---
 
 # Paper Reading: The Cascades Framework for Query Optimization
@@ -115,26 +115,66 @@ OptimizeGroup (为一个 Group 在给定 Required Properties 下找最优物理�
 
 ---
 
-## 五、工业界与课程参考
+## 五、经典实现剖析：Columbia Optimizer {#columbia-impl}
+
+**[Columbia](https://github.com/yongwen/columbia)** 是 Cascades 框架最经典的开源教学与工程实现之一，它把论文中的抽象概念落成了清晰的数据结构与 Task 调度循环，并引入了多项实用的工程优化。
+
+### 1. 核心数据结构与工程改进 {#columbia-ssp-group}
+- **SSP（Search Space）**：即 Columbia 版的 Memo，用 Group ID 数组统一管理所有 Group（[`ssp.h`](https://github.com/yongwen/columbia/blob/master/header/ssp.h#L143)）；初始化时通过 [`CopyIn`](https://github.com/yongwen/columbia/blob/master/header/ssp.h#L83) 把输入表达式拆成一系列基础 Group。
+- **Group 的两大工程改进**（<QaTip to="/database/query-optimization/cascades-qa#q6-columbia-group-ssp" title="Columbia 对 Group 做了哪两项关键优化？" tip="1）基于 Logical Properties 在 Group 构造时提前算出 Lower Bound Cost，若 LowerBound 大于当前 BestCost 则直接剪掉整个 Group；2）把 Logical 与 Physical M-Expr 分存两条链表，避免匹配逻辑规则时扫描大量物理表达式导致内存 page fault。">Lower Bound 剪枝 & 双链表分离</QaTip>）：
+  - **Lower Bound Cost 剪枝**：在 Group 构造阶段基于基数、Schema 等逻辑属性估算合法成本下界；若 $LowerBound(G) > BestCost$，比传统 Upper Bound 更早剪枝。
+  - **Logical / Physical 分离存储**：物理表达式通常是逻辑表达式的 2~3 倍，分开存入两个链表能避免高频 Logical Rule Binding 时读取大量无关物理表达式，减少缓存失效与内存页缺页（page fault）。
+
+### 2. Winner、EXPR/M_EXPR 与 Rule 机制 {#columbia-winner-rules}
+- **Winner、EXPR/M_EXPR 与** <QaTip to="/database/query-optimization/cascades-qa#q7-columbia-winner-rules" title="Winner、EXPR/M_EXPR 与 Rule 怎么协作？" tip="同一个 Group 在不同 Required Physical Properties（如是否要求排序）下最优计划不同，因此用 winners 数组按 Search Context 缓存；M_EXPR 是搜索空间稳定节点，EXPR 是优化过程工作对象；Rule 通过 top_match 预检、promise 优先物理规则、Binding 将 L1/L2/L3 绑定到具体 Group ID。">Rule 加速 / Binding</QaTip>：
+  - **Winner 数组**（[`ssp.h#L516`](https://github.com/yongwen/columbia/blob/master/header/ssp.h#L516)）：同一个 Group 在不同 `Search Context`（物理属性要求 + 成本上界）下最优实现可能不同（如无序选 `HashJoin`，有序选 `MergeJoin`），因此缓存 `(最优 m-expr, cost, required physical property)` 供后续复用。
+  - **`M_EXPR` vs `EXPR`**（[`ssp.h#L151`](https://github.com/yongwen/columbia/blob/master/header/ssp.h#L151)）：`M_EXPR` 是 SSP 中的稳定搜索空间节点，`EXPR` 是优化过程中承载 Context / Binding 状态的工作对象（并非逻辑 vs 物理的划分）。
+  - **Rule 加速与绑定**（[`rules.h#L322`](https://github.com/yongwen/columbia/blob/master/header/rules.h#L322)）：`top_match()` 做顶层算子快速预检；`promise()` 令 `PHYS_PROMISE > LOG_PROMISE` 优先产出物理计划以便尽早剪枝；**Rule Binding** 将 Pattern 占位符（如 `L1/L2/L3`）绑定到具体 Group ID（如 `G7/G4/G10`）再经 `CopyIn` 落库；**Enforcer Rule**（如 `QSORT`）则按需插入以补齐物理属性。
+
+### 3. 五种核心 Task 与调度链路 {#columbia-tasks}
+
+Columbia 用显式 LIFO 栈驱动 <QaTip to="/database/query-optimization/cascades-qa#q8-columbia-tasks" title="五种 Task 如何串起完整优化流程？" tip="O_GROUP 找最优计划（逻辑派 O_EXPR，物理派 O_INPUTS）；E_GROUP 专职扩展等价空间；O_EXPR 派发 APPLY_RULE；APPLY_RULE 按规则类型派发 O_EXPR 或 O_INPUTS；O_INPUTS 递归优化子 Group、自底向上算总成本并剪枝更新 Winner。">五种基础 Task</QaTip>：
+
+| Task | 核心职责 | 典型派生子 Task |
+| :--- | :--- | :--- |
+| `O_GROUP` | 在给定 Context 下找 Group 最优物理计划并更新 Winner | Logical → `O_EXPR`；Physical → `O_INPUTS` |
+| `E_GROUP` | 探索 Group、扩展等价逻辑搜索空间（不选最优计划） | `O_EXPR` |
+| `O_EXPR` | 针对单个 Logical Expression 筛选并调度适用规则 | `APPLY_RULE` |
+| `APPLY_RULE` | 执行 `top_match` → Binding → Substitute → `CopyIn` | 变换规则 → `O_EXPR`；实现规则 → `O_INPUTS` |
+| `O_INPUTS` | 递归优化物理算子输入 Group、计算总代价、剪枝并更新 Winner | 子 Group 的 `O_GROUP` |
+
+端到端执行链路（**Top-Down 下传需求，Bottom-Up 汇总代价**）：
+
+```text
+O_GROUP(G1) → O_EXPR(LogicalJoin) → APPLY_RULE(HashJoinRule)
+  → O_INPUTS(HashJoin) → O_GROUP(G2) & O_GROUP(G3)
+  → 回传子 Winner 累加总代价 → 剪枝并更新 Winner(G1)
+```
+
+---
+
+## 六、工业界与课程参考
 
 Cascades 并非纸上谈兵，它是现代工业界优化器最重要的架构基石之一：
 - **Microsoft SQL Server**（Goetz Graefe 参与设计）
 - **Tandem NonStop SQL**
-- **Greenplum ORCA**（开源 Cascades 优化器经典实现）
+- **Columbia Optimizer**（学术界最经典的开源 Cascades C++ 实现）
+- **Greenplum ORCA**（开源 Cascades 优化器工业级实现）
 - **CockroachDB / TiDB / Apache Calcite**（均深度吸收了 Cascades / Volcano 的核心思想）
 - 常出现在 **CMU 15-721 (Advanced Database Systems)** 等研究生数据库课程中。
 
 ---
 
-## 六、个人思考与待深入疑问
+## 七、个人思考与待深入疑问
 
 - [ ] 结合一个具体的三表 Join 查询，手动推演一遍 Task 栈的入栈/出栈顺序。
 - [ ] Transformation Rule 的循环应用怎么避免？（例如交换律 $A \bowtie B \leftrightarrow B \bowtie A$ 反复触发 —— Cascades 如何用 Rule Mask / Bitmap 防止重复触发同一规则？）
 - [ ] Cascades 在面对几十张表的大规模 Join 时搜索空间依然很大，实际系统（如 SQL Server / ORCA）怎么做启发式裁剪或分阶段优化？
+- [ ] 结合 Columbia 源码对照阅读 `O_GROUP`、`O_EXPR` 与 `O_INPUTS` 的具体实现。
 
 ---
 
-## 七、复习自检题
+## 八、复习自检题
 
 ::: details Q1：Cascades 相比 Volcano 最核心的架构改进是什么？
 Volcano 将「逻辑空间穷举」和「物理计划优化」割裂成两个独立阶段，必须先生成全部逻辑等价计划，开销很大；Cascades 打破了两阶段隔离，采用基于 Task 栈的 **按需探索（On-Demand Exploration）**，让逻辑变换与物理实现交织推进，从而尽早获得可行物理计划并利用 Branch-and-Bound 剪枝。
@@ -152,10 +192,19 @@ Volcano 将「逻辑空间穷举」和「物理计划优化」割裂成两个独
 1）避免深层搜索导致调用栈溢出；2）可以结合 Rule 的 Promise 值动态调整任务执行顺序，优先探索更有希望的计划；3）更容易实现时间/步数预算控制和搜索策略扩展。
 :::
 
+::: details Q5：Columbia 为什么把 Logical / Physical M-Expr 分开存储，并引入 Lower Bound？
+1）物理表达式数量通常是逻辑表达式的 2~3 倍，分开存成两个链表可避免匹配 Logical Rule 时扫描大量物理表达式，减少无效内存访问与 page fault；2）在 Group 构造阶段基于逻辑属性算出合法的 Lower Bound Cost，若其已高于当前已知 BestCost，可在更早阶段直接剪掉整个 Group。
+:::
+
+::: details Q6：为什么 Group 需要维护 winners 数组？`E_GROUP` 与 `O_GROUP` 有什么区别？
+同一个逻辑等价 Group 在不同 `Required Physical Properties`（如无序 vs 按 id 排序）下最优物理实现不同，因此需要按 `Search Context` 分别缓存 Winner。`E_GROUP` 专职扩展等价逻辑搜索空间，`O_GROUP` 则是在给定 Context 下寻找最优物理计划并更新 Winner。
+:::
+
 ---
 
 ## 参考链接
 
 - 精读博客：[Paper Reading: The Cascades Framework for Query Optimization - frankma.me](https://frankma.me/posts/papers/the-cascades-framework-for-query-optimization/)
 - 原始论文：Goetz Graefe, *The Cascades Framework for Query Optimization*, IEEE Data Engineering Bulletin, 1995.
-- 配套疑难问答：[Cascades 疑难问答与细节展开](./cascades-qa)（[原始 ChatGPT 对话](https://chatgpt.com/share/6b28aac1-7190-83eb-b4fe-004d08da05c0)）
+- 经典实现：[Columbia Optimizer 源码 - GitHub](https://github.com/yongwen/columbia)
+- 配套疑难问答：[Cascades 疑难问答与细节展开](./cascades-qa)（[原始对话 1：核心概念](https://chatgpt.com/share/6b28aac1-7190-83eb-b4fe-004d08da05c0) / [原始对话 2：Columbia 实现](https://chatgpt.com/share/6b28d00a-b1bc-83eb-9133-bf06e8151f58)）
