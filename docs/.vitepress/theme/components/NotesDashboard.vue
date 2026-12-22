@@ -28,6 +28,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   os: '操作系统',
   network: '计算机网络',
   algorithms: '算法',
+  rust: 'Rust',
   papers: '论文精读',
   notes: '随记'
 }

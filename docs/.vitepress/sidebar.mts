@@ -18,6 +18,8 @@ const DIR_LABELS: Record<string, string> = {
   os: '操作系统 (OS)',
   network: '计算机网络 (Network)',
   algorithms: '算法与数据结构 (Algorithms)',
+  rust: 'Rust 语言 (Rust)',
+  async: '异步编程 (Async)',
   papers: '论文精读 (Papers)',
   notes: '随记与摘录 (Notes)'
 }
