@@ -17,6 +17,7 @@ excludeFromDashboard: true
 ## 推荐博客与外部资源
 
 - **[frankma's blog](https://frankma.me/)**：高质量数据库论文精读（Volcano / Cascades / Calcite、Morsel / X100 / JIT 执行引擎）与 Rust Arrow SQL 查询引擎实战系列（[查看完整跟读清单 →](/resources)）
+- **[Paper Notes（zhjwpku）](https://paper-notes.zhjwpku.com/databases/index.html)**：体系化数据库与分布式系统经典论文笔记库，涵盖优化器、MVCC、OLAP/云原生、向量/图库、数据布局与索引结构（[查看完整专题导航 →](/resources)）
 
 ## 已记录的数据库笔记
 

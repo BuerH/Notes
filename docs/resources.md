@@ -9,7 +9,7 @@ excludeFromDashboard: true
 
 ---
 
-## 数据库与查询引擎 (Database & Query Engine)
+## 数据库、分布式系统与论文精读 (Database, Distributed Systems & Papers)
 
 ### [frankma's blog](https://frankma.me/)
 
@@ -32,6 +32,23 @@ excludeFromDashboard: true
     - [ ] *B+Tree History* / *BoltDB Internals* / *Log-Structured Merge Tree*
     - [ ] *Transaction And Recover Overview*
     - [ ] *MIT 6.824 Raft Lab* / *Grokking Streaming Systems Reading Notes*
+
+### [Paper Notes - 论文阅读笔记（zhjwpku）](https://paper-notes.zhjwpku.com/index.html)
+
+- **定位**：体系化的 CS / 数据库 / 分布式系统经典论文阅读笔记库（mdBook，100+ 篇笔记，[GitHub 仓库](https://github.com/zhjwpku/paper-notes)），首页还整理了三遍论文阅读法及 RedBook / DDIA References / The Morning Paper / papers-we-love 等找论文入口
+- **核心专题直达**：
+  - **数据库内核（[Databases](https://paper-notes.zhjwpku.com/databases/index.html)）**：
+    - [查询优化器（System R / Volcano / Cascades）](https://paper-notes.zhjwpku.com/databases/optimizer/index.html)（含 [Cascades 对照笔记](https://paper-notes.zhjwpku.com/databases/optimizer/cascades.html)）
+    - [并发控制（In-Memory MVCC 评测）](https://paper-notes.zhjwpku.com/databases/concurrencycontrol/index.html) · [OLTP（System R / Looking Glass）](https://paper-notes.zhjwpku.com/databases/oltp/index.html) · [OLAP（DuckDB / Lakehouse / Delta Lake / Vertica）](https://paper-notes.zhjwpku.com/databases/olap/index.html)
+    - [云原生（Aurora / Taurus）](https://paper-notes.zhjwpku.com/databases/cloudnative/index.html) · [KV（RocksDB / WiscKey）](https://paper-notes.zhjwpku.com/databases/kv/index.html) · [向量库（HNSW / DiskANN / PQ）](https://paper-notes.zhjwpku.com/databases/vectordb/index.html) · [图数据库（Kuzu / Graph Algebra）](https://paper-notes.zhjwpku.com/databases/graphdb/index.html)
+  - **数据布局与索引结构**：
+    - [Data Layout（C-Store / Dremel / RCFile / ORC）](https://paper-notes.zhjwpku.com/datalayout/index.html)
+    - [Data Structures（Bw-Tree / Linear Hashing / ART / HOT / Roaring Bitmaps / Bloom Filter）](https://paper-notes.zhjwpku.com/datastructure/index.html)
+  - **分布式系统、存储与文件系统**：
+    - [Distributed Systems（FLP / Paxos / VR / ZAB / Raft 对比、Borg、Chain Replication、Chandy-Lamport、ZooKeeper）](https://paper-notes.zhjwpku.com/distributedsystem/index.html)
+    - [Filesystem（GFS / PolarFS）](https://paper-notes.zhjwpku.com/fs/index.html) · [Storage（Dynamo / Kudu / BlueStore）](https://paper-notes.zhjwpku.com/storage/index.html)
+  - **大数据与基准测试**：
+    - [BigData（MapReduce / Dataflow / Flink / Ray）](https://paper-notes.zhjwpku.com/bigdata/index.html) · [Benchmarks（TPC-H / SSB）](https://paper-notes.zhjwpku.com/benchmarks/index.html)
 
 ---
 

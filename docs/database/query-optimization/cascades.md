@@ -205,6 +205,7 @@ Volcano 将「逻辑空间穷举」和「物理计划优化」割裂成两个独
 ## 参考链接
 
 - 精读博客：[Paper Reading: The Cascades Framework for Query Optimization - frankma.me](https://frankma.me/posts/papers/the-cascades-framework-for-query-optimization/)
+- 对照笔记：[Cascades - Paper Notes (zhjwpku)](https://paper-notes.zhjwpku.com/databases/optimizer/cascades.html)
 - 原始论文：Goetz Graefe, *The Cascades Framework for Query Optimization*, IEEE Data Engineering Bulletin, 1995.
 - 经典实现：[Columbia Optimizer 源码 - GitHub](https://github.com/yongwen/columbia)
 - 配套疑难问答：[Cascades 疑难问答与细节展开](./cascades-qa)（[原始对话 1：核心概念](https://chatgpt.com/share/6b28aac1-7190-83eb-b4fe-004d08da05c0) / [原始对话 2：Columbia 实现](https://chatgpt.com/share/6b28d00a-b1bc-83eb-9133-bf06e8151f58)）
